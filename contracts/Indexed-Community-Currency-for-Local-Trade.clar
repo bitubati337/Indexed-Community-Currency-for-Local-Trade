@@ -184,3 +184,82 @@
 (define-read-only (is-issuance-enabled)
     (var-get issuance-enabled)
 )
+
+
+(define-constant ERR-FEE-TOO-HIGH (err u106))
+(define-constant ERR-INSUFFICIENT-POOL (err u107))
+(define-constant ERR-NO-REWARDS (err u108))
+
+(define-data-var fee-rate uint u25)
+(define-data-var fee-pool-balance uint u0)
+
+(define-map reward-allocations principal uint)
+
+(define-public (set-fee-rate (new-rate uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (asserts! (<= new-rate u1000) ERR-FEE-TOO-HIGH)
+        (ok (var-set fee-rate new-rate))
+    )
+)
+
+(define-public (merchant-settlement-with-fee (merchant principal) (amount uint) (description (string-ascii 256)))
+    (let (
+        (fee-amount (/ (* amount (var-get fee-rate)) u10000))
+        (net-amount (- amount fee-amount))
+    )
+        (asserts! (default-to false (map-get? merchants merchant)) ERR-INVALID-MERCHANT)
+        (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+        (try! (ft-transfer? community-coin fee-amount tx-sender (as-contract tx-sender)))
+        (try! (ft-transfer? community-coin net-amount tx-sender merchant))
+        (var-set fee-pool-balance (+ (var-get fee-pool-balance) fee-amount))
+        (print { 
+            event: "merchant-settlement-with-fee", 
+            merchant: merchant, 
+            customer: tx-sender, 
+            gross-amount: amount,
+            fee: fee-amount,
+            net-amount: net-amount,
+            description: description,
+            block-height: stacks-block-height
+        })
+        (ok true)
+    )
+)
+
+(define-public (allocate-rewards (recipient principal) (reward-amount uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (asserts! (<= reward-amount (var-get fee-pool-balance)) ERR-INSUFFICIENT-POOL)
+        (asserts! (> reward-amount u0) ERR-INVALID-AMOUNT)
+        (map-set reward-allocations recipient 
+            (+ (default-to u0 (map-get? reward-allocations recipient)) reward-amount)
+        )
+        (var-set fee-pool-balance (- (var-get fee-pool-balance) reward-amount))
+        (ok true)
+    )
+)
+
+(define-public (claim-rewards)
+    (let ((claimable (default-to u0 (map-get? reward-allocations tx-sender))))
+        (asserts! (> claimable u0) ERR-NO-REWARDS)
+        (map-delete reward-allocations tx-sender)
+        (as-contract (ft-transfer? community-coin claimable tx-sender (unwrap-panic (get-sender))))
+    )
+)
+
+(define-read-only (get-fee-rate)
+    (var-get fee-rate)
+)
+
+(define-read-only (get-fee-pool-balance)
+    (var-get fee-pool-balance)
+)
+
+(define-read-only (get-claimable-rewards (account principal))
+    (default-to u0 (map-get? reward-allocations account))
+)
+
+(define-private (get-sender)
+    (ok tx-sender)
+)
