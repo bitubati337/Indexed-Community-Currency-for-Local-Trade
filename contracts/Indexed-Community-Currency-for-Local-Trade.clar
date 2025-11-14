@@ -263,3 +263,80 @@
 (define-private (get-sender)
     (ok tx-sender)
 )
+
+(define-constant ERR-VELOCITY-EXCEEDED (err u109))
+(define-constant ERR-LIMIT-INVALID (err u110))
+
+(define-data-var velocity-window uint u144)
+(define-data-var max-velocity-amount uint u10000000000)
+(define-data-var velocity-enabled bool true)
+
+(define-map user-velocity-tracker
+    { user: principal, window-start: uint }
+    { amount-spent: uint, last-tx-block: uint }
+)
+
+(define-public (set-velocity-limit (new-limit uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (asserts! (> new-limit u0) ERR-LIMIT-INVALID)
+        (ok (var-set max-velocity-amount new-limit))
+    )
+)
+
+(define-public (set-velocity-window (blocks uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (asserts! (> blocks u0) ERR-LIMIT-INVALID)
+        (ok (var-set velocity-window blocks))
+    )
+)
+
+(define-public (toggle-velocity-tracking)
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+        (ok (var-set velocity-enabled (not (var-get velocity-enabled))))
+    )
+)
+
+(define-private (check-and-update-velocity (user principal) (amount uint))
+    (let (
+        (current-block stacks-block-height)
+        (window-size (var-get velocity-window))
+        (window-start (- current-block (mod current-block window-size)))
+        (existing-data (map-get? user-velocity-tracker { user: user, window-start: window-start }))
+        (current-spent (default-to u0 (get amount-spent existing-data)))
+        (new-total (+ current-spent amount))
+    )
+        (if (var-get velocity-enabled)
+            (begin
+                (asserts! (<= new-total (var-get max-velocity-amount)) ERR-VELOCITY-EXCEEDED)
+                (map-set user-velocity-tracker
+                    { user: user, window-start: window-start }
+                    { amount-spent: new-total, last-tx-block: current-block }
+                )
+                (ok true)
+            )
+            (ok true)
+        )
+    )
+)
+
+(define-read-only (get-user-velocity (user principal))
+    (let (
+        (current-block stacks-block-height)
+        (window-size (var-get velocity-window))
+        (window-start (- current-block (mod current-block window-size)))
+    )
+        (default-to { amount-spent: u0, last-tx-block: u0 }
+            (map-get? user-velocity-tracker { user: user, window-start: window-start }))
+    )
+)
+
+(define-read-only (get-velocity-config)
+    (ok {
+        window: (var-get velocity-window),
+        max-amount: (var-get max-velocity-amount),
+        enabled: (var-get velocity-enabled)
+    })
+)
